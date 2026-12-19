@@ -290,6 +290,27 @@ pub fn series_state(episodes: &[Episode], queue: &[&QueueItem], torrents: &Torre
     t
 }
 
+/// What the screens say when a search can't find anything at all.
+fn no_indexers(service: &Arr) -> String {
+    format!("{} has no indexers, so nothing can be found: add one in Prowlarr (port 9696)", service.name())
+}
+
+/// A title still being looked for says so when the search has nowhere to look.
+async fn warn_unsearchable(service: &Arr, t: &mut TitleState) {
+    if t.state == State::Wanted && t.note.is_none() && matches!(service.can_search().await, Ok(false)) {
+        t.note = Some(no_indexers(service));
+    }
+}
+
+/// Asking for a title that can't be found only adds it to the list: say so instead.
+async fn ready_to_search(service: &Arr) -> Result<()> {
+    if service.can_search().await? {
+        Ok(())
+    } else {
+        Err(Error::msg(no_indexers(service)))
+    }
+}
+
 async fn find_series(sonarr: &Arr, tmdb_id: u64) -> Result<Option<Series>> {
     Ok(sonarr.all_series().await?.into_iter().find(|s| s.tmdb_id == tmdb_id))
 }
@@ -302,14 +323,18 @@ pub async fn title(ctx: &Ctx, media_type: &str, id: u64) -> Result<TitleState> {
         let (movie, queue, torrents) = tokio::join!(radarr.movie(id), radarr.movie_queue(), s.torrents());
         let (movie, queue) = (movie?, queue?);
         let mine: Vec<&QueueItem> = queue.iter().filter(|q| movie.as_ref().is_some_and(|m| m.id == q.movie_id)).collect();
-        return Ok(movie_state(movie.as_ref(), &mine, &torrents));
+        let mut t = movie_state(movie.as_ref(), &mine, &torrents);
+        warn_unsearchable(radarr, &mut t).await;
+        return Ok(t);
     }
     let Some(sonarr) = &s.sonarr else { return Ok(TitleState::none(false)) };
     let Some(series) = find_series(sonarr, id).await? else { return Ok(TitleState::none(true)) };
     let (episodes, queue, torrents) = tokio::join!(sonarr.episodes(series.id), sonarr.series_queue(), s.torrents());
     let (episodes, queue) = (episodes?, queue?);
     let mine: Vec<&QueueItem> = queue.iter().filter(|q| q.series_id == series.id).collect();
-    Ok(series_state(&episodes, &mine, &torrents))
+    let mut t = series_state(&episodes, &mine, &torrents);
+    warn_unsearchable(sonarr, &mut t).await;
+    Ok(t)
 }
 
 // ---------- Asking for more ----------
@@ -355,6 +380,7 @@ pub async fn request(ctx: &Ctx, media_type: &str, id: u64, season: Option<u32>, 
     let s = services(ctx);
     if media_type == "movie" {
         let radarr = s.radarr()?;
+        ready_to_search(radarr).await?;
         match radarr.movie(id).await? {
             Some(m) => radarr.search_movie(m.id).await?,
             None => {
@@ -364,6 +390,7 @@ pub async fn request(ctx: &Ctx, media_type: &str, id: u64, season: Option<u32>, 
         }
     } else {
         let sonarr = s.sonarr()?;
+        ready_to_search(sonarr).await?;
         let series = match find_series(sonarr, id).await? {
             Some(series) => series,
             None => {

@@ -173,6 +173,12 @@ fn torrents_in(events: Vec<HistoryEvent>) -> Vec<String> {
     hashes
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Indexer {
+    enable_automatic_search: bool,
+}
+
 /// The profile called `wanted` (any case), else the first.
 pub fn pick_profile<'a>(profiles: &'a [Profile], wanted: &str) -> Option<&'a Profile> {
     profiles.iter().find(|p| p.name.eq_ignore_ascii_case(wanted.trim())).or(profiles.first())
@@ -231,6 +237,12 @@ impl Arr {
 
     pub async fn root_folders(&self) -> Result<Vec<RootFolder>> {
         self.get("rootfolder").await
+    }
+
+    /// Whether a search can find anything: an indexer (Prowlarr hands them out) takes part in it.
+    pub async fn can_search(&self) -> Result<bool> {
+        let indexers: Vec<Indexer> = self.get("indexer").await?;
+        Ok(indexers.iter().any(|i| i.enable_automatic_search))
     }
 
     pub async fn profiles(&self) -> Result<Vec<Profile>> {

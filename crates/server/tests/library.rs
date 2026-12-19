@@ -27,6 +27,8 @@ struct Fake {
     files: Mutex<Vec<Value>>,
     queue: Mutex<Vec<Value>>,
     root: Mutex<String>,
+    /// Prowlarr gave them no indexers.
+    no_indexers: Mutex<bool>,
 }
 
 type Shared = Arc<Fake>;
@@ -60,6 +62,12 @@ fn shared(app: Router<Shared>) -> Router<Shared> {
             get(|State(f): State<Shared>, h: HeaderMap| async move {
                 keyed(&h)?;
                 Ok::<_, StatusCode>(Json(json!({ "records": *f.queue.lock() })))
+            }),
+        )
+        .route(
+            "/api/v3/indexer",
+            get(|State(f): State<Shared>| async move {
+                Json(if *f.no_indexers.lock() { json!([]) } else { json!([{ "id": 1, "name": "Prowlarr", "enableAutomaticSearch": true }]) })
             }),
         )
         .route(
@@ -313,6 +321,32 @@ async fn a_movie_asked_for_again_is_searched_not_added() {
     ok(&b.s, "library_request", json!({ "mediaType": "movie", "id": 550 })).await;
     assert!(b.fake.did("add movie").is_empty());
     assert_eq!(b.fake.did("command"), [json!({ "name": "MoviesSearch", "movieIds": [9] })]);
+    b.s.stop();
+}
+
+#[tokio::test]
+async fn without_indexers_asking_says_so_and_adds_nothing() {
+    let b = bench().await;
+    *b.fake.no_indexers.lock() = true;
+    let (status, said) = post_as(b.s.http, "tablet", "library_request", json!({ "mediaType": "tv", "id": 66732, "season": 1 })).await;
+    assert_eq!(status, 500);
+    assert!(said.as_str().unwrap().contains("Sonarr has no indexers"), "{said}");
+    assert!(b.fake.did("add series").is_empty());
+    assert!(b.fake.did("command").is_empty());
+    b.s.stop();
+}
+
+#[tokio::test]
+async fn a_title_searched_for_without_indexers_says_why_nothing_comes() {
+    let b = bench().await;
+    *b.fake.no_indexers.lock() = true;
+    b.fake.movies.lock().push(json!({ "id": 9, "tmdbId": 550, "title": "Fight Club", "hasFile": false }));
+    let t = ok(&b.s, "library_title", json!({ "mediaType": "movie", "id": 550 })).await;
+    assert_eq!(t["state"], "wanted");
+    assert!(t["note"].as_str().unwrap().contains("Radarr has no indexers"), "{t}");
+    *b.fake.no_indexers.lock() = false;
+    let t = ok(&b.s, "library_title", json!({ "mediaType": "movie", "id": 550 })).await;
+    assert_eq!(t["note"], Value::Null);
     b.s.stop();
 }
 
